@@ -59,14 +59,14 @@ class CipherPay_Till {
             return ['state' => 'offline'];
         }
         $status = $invoice['status'];
-        if (in_array($status, ['pending', 'underpaid', 'detected', 'confirmed'], true) && !CipherPay_Orders::same_total($order, $id)) {
+        if (in_array($status, ['pending', 'underpaid', 'detected', 'confirmed'], true) && !CipherPay_Orders::same_total($order, $id, $invoice)) {
             return ['state' => $status === 'pending' ? 'closed' : 'changed'];
         }
         if ($status === 'confirmed') {
             // The webhook normally does this. Doing it here too means a sale never hangs on a
             // webhook that is late or not set up.
             CipherPay_Orders::apply($order, $id, 'confirmed', sanitize_text_field($invoice['detected_txid'] ?? ''));
-            $order = wc_get_order($order->get_id());
+            $order = CipherPay_Orders::fresh($order->get_id());
             return CipherPay_Orders::is_paid($order)
                 ? ['state' => 'paid', 'next' => self::received_url($order)]
                 : ['state' => 'detected'];
@@ -84,7 +84,7 @@ class CipherPay_Till {
             : ['state' => 'closed'];
     }
 
-    private static function zec($zatoshis) {
+    public static function zec($zatoshis) {
         return sprintf('%d.%08d', intdiv($zatoshis, 100000000), $zatoshis % 100000000);
     }
 
@@ -126,10 +126,12 @@ class CipherPay_Till {
             'qr'     => $api->qr_url($invoice),
             'zec'    => $order->get_meta('_cipherpay_price_zec_text'),
             'text'   => [
+                'starting'  => __('Preparing the payment…', 'cipherpay-for-woocommerce'),
                 'pending'   => __('Scan to pay', 'cipherpay-for-woocommerce'),
                 /* translators: %s: ZEC amount */
                 'underpaid' => __('Part of the amount arrived. %s ZEC left to pay.', 'cipherpay-for-woocommerce'),
                 'detected'  => __('Payment detected. Wait until it is confirmed, then hand over the goods.', 'cipherpay-for-woocommerce'),
+                'leave'     => __('A payment is on its way. Do not take another one for this sale. To pick it up again, choose Zcash. Press again to go back.', 'cipherpay-for-woocommerce'),
                 'paid'      => __('Payment confirmed', 'cipherpay-for-woocommerce'),
                 'closed'    => __('This code can no longer be paid. Go back and choose Zcash again for a new one.', 'cipherpay-for-woocommerce'),
                 'changed'   => __('A payment arrived, but the order total changed after the code was made. Check the order in WooCommerce before you go on.', 'cipherpay-for-woocommerce'),
@@ -140,6 +142,8 @@ class CipherPay_Till {
                 'failed'    => __('This payment could not be canceled. Check whether the customer has paid.', 'cipherpay-for-woocommerce'),
             ],
         ];
+        // Page caches look for this, not only for the headers.
+        defined('DONOTCACHEPAGE') || define('DONOTCACHEPAGE', true);
         nocache_headers();
         header('Referrer-Policy: no-referrer');
         header('Content-Type: text/html; charset=utf-8');

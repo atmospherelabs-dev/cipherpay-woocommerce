@@ -27,8 +27,8 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
 <main>
     <div class="amount"><?php echo wp_kses_post($order->get_formatted_order_total()); ?></div>
     <div class="zec"><?php echo esc_html($data['zec'] ? $data['zec'] . ' ZEC' : ''); ?></div>
-    <img id="qr" alt="<?php esc_attr_e('Zcash payment code', 'cipherpay-for-woocommerce'); ?>" src="<?php echo esc_url($data['qr']); ?>">
-    <p id="text" role="status"><?php echo esc_html($data['text']['pending']); ?></p>
+    <img id="qr" hidden alt="<?php esc_attr_e('Zcash payment code', 'cipherpay-for-woocommerce'); ?>" src="<?php echo esc_url($data['qr']); ?>">
+    <p id="text" role="status"><?php echo esc_html($data['text']['starting']); ?></p>
     <button id="cancel" type="button"><?php esc_html_e('Cancel payment', 'cipherpay-for-woocommerce'); ?></button>
     <button id="back" type="button" hidden><?php esc_html_e('Go back', 'cipherpay-for-woocommerce'); ?></button>
 </main>
@@ -37,14 +37,14 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
     var data = <?php echo wp_json_encode($data, JSON_HEX_TAG | JSON_HEX_AMP); ?>;
     var qr = document.getElementById('qr'), text = document.getElementById('text');
     var cancel = document.getElementById('cancel'), back = document.getElementById('back');
-    var done = false, shown = 'pending', left = '';
+    var done = false, warned = false, shown = '', left = '';
 
     function show(state, value) {
         if (state === shown && (value || '') === left) return;
         var open = state === 'pending' || state === 'underpaid';
         if (state === 'underpaid' && value !== left) qr.src = data.qr + '?left=' + encodeURIComponent(value);
         if (state !== 'offline') qr.hidden = !open;
-        shown = state; left = value || '';
+        shown = state; left = value || ''; warned = false;
         text.textContent = data.text[state].replace('%s', left);
         cancel.hidden = !(state === 'pending' || state === 'offline');
         back.hidden = state === 'pending' || state === 'offline' || state === 'paid';
@@ -52,6 +52,8 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
 
     function call(method) {
         return fetch(data.status, { method: method, cache: 'no-store', credentials: 'omit' }).then(function (r) {
+            // Another code has taken this one's place, for example after the cart changed.
+            if (r.status === 404 && method === 'GET') return { state: 'closed' };
             if (!r.ok) throw new Error(r.status);
             return r.json();
         });
@@ -77,7 +79,14 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
         }).catch(failed).then(function () { cancel.disabled = false; });
     };
     // Back to the till's payment page, which holds the cashier's sign-in.
-    back.onclick = function () { history.back(); };
+    back.onclick = function () {
+        if (!warned && (shown === 'detected' || shown === 'underpaid')) {
+            warned = true;
+            text.textContent = data.text.leave;
+            return;
+        }
+        history.back();
+    };
     poll();
 })();
 </script>

@@ -20,6 +20,7 @@ class FixtureOrder {
     function add_order_note($note) { $this->notes[] = $note; }
     function update_status($status, $note = '') { $this->status = $status; $this->notes[] = $note; }
     function get_date_paid() { return $this->is_paid() ? new DateTime() : null; }
+    function needs_payment() { return $this->status === 'pending'; }
     function is_paid() { return $this->status === 'processing'; }
     function payment_complete($txid) { if ($this->stuck) return false; $this->status = 'processing'; $this->txid = $txid; }
     function get_checkout_order_received_url() { return 'https://store.test/checkout/order-received/1/'; }
@@ -40,6 +41,11 @@ $order = new FixtureOrder();
 $invoices = [];   // id => status, as the API would answer
 $requests = [];
 $token = null;
+class WC_Order { static function generate_meta_cache_key($id, $group) { return "$group$id"; } }
+class WC_Data_Store { static function load($type) { return new self(); } function has_callable($name) { return false; } }
+function clean_post_cache($id) {}
+function wp_cache_delete($key, $group) {}
+function get_option($name, $default = false) { return $default; }
 function wc_get_order($id) { return $GLOBALS['order']; }
 function wc_get_price_decimals() { return 2; }
 function wc_format_decimal($value, $decimals) { return number_format((float) $value, $decimals, '.', ''); }
@@ -60,7 +66,7 @@ function wp_remote_post($url, $options) {
 }
 function wp_remote_get($url, $options) {
     $status = $GLOBALS['invoices'][basename($url)] ?? null;
-    return $status ? [200, ['status' => $status, 'expires_at' => gmdate('c', time() + 900)]] : [404, []];
+    return $status ? [200, ['status' => $status, 'amount' => 12.5, 'currency' => 'USD'] + ($GLOBALS['money'] ?? [])] : [404, []];
 }
 function is_wp_error($value) { return false; }
 function wp_remote_retrieve_response_code($response) { return $response[0]; }

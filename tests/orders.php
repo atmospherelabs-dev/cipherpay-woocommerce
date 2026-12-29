@@ -47,6 +47,21 @@ start(); pay(); $order->total = '20.00';
 $onCancel = function () { event('expired', 'inv_1'); }; pay(); $onCancel = null;
 check($order->status === 'pending', 'canceling an old invoice does not cancel the order, even if its event comes first');
 
+start(); pay(); unset($order->meta['_cipherpay_total_inv_1']); $order->total = '100.00';
+event('confirmed', 'inv_1'); check(!$order->is_paid(), 'an invoice from before 1.1.0 does not pay a larger order');
+$order->total = '12.50'; event('confirmed', 'inv_1'); check($order->is_paid(), 'but does pay the order it was made for');
+
+start(); pay(); $order->stuck = true; event('confirmed', 'inv_1'); $order->status = 'processing'; $order->txid = 'cash';
+event('confirmed', 'inv_1'); check(strpos(end($order->notes), 'already paid') !== false, 'a sale finished with cash after a failed completion is reported');
+
+start(); pay(); event('late_payment', 'inv_1'); event('late_payment', 'inv_1');
+check(count(preg_grep('/does not count/', $order->notes)) === 1, 'a repeated late payment asks for one refund only');
+
+start(); pay(); $invoices['inv_1'] = 'expired'; $money = ['late_zatoshis' => 25000000];
+check(pay() === 'failure' && strpos($notice, '0.25000000 ZEC') === 0, 'money for an expired invoice is shown first');
+check(pay() === 'success' && count($requests) === 2, 'then a new one can be made');
+$money = null;
+
 start(); pay(); $wpdb->locked = true;
 check(event('confirmed', 'inv_1') === false && !$order->is_paid(), 'a busy invoice asks the sender to try again');
 echo "Order handling verified\n";

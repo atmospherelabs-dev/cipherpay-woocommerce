@@ -99,6 +99,16 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
             return ['result' => 'failure'];
         }
 
+        // Two tabs paying for the same order must not make two invoices.
+        $result = CipherPay_Orders::alone($order->get_id(), [$this, 'pay_alone'], 10);
+        if (!$result) {
+            wc_add_notice(__('This order is being updated. Try again in a moment.', 'cipherpay-for-woocommerce'), 'error');
+        }
+        return $result ?: ['result' => 'failure'];
+    }
+
+    /** @internal Called by process_payment() while no other request works on the order. */
+    public function pay_alone($order) {
         $api = new CipherPay_API($this->api_url, $this->api_key);
         $reuse = $this->open_invoice($api, $order);
         if (is_string($reuse)) {
@@ -182,7 +192,7 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
             return __('CipherPay cannot be reached. Try again in a moment.', 'cipherpay-for-woocommerce');
         }
 
-        $same = CipherPay_Orders::same_total($order, $id);
+        $same = CipherPay_Orders::same_total($order, $id, $invoice);
         if ($status === 'pending' && !$same) {
             // Let go of it first, so that its `expired` event does not cancel the order.
             $order->update_meta_data(CipherPay_Orders::CURRENT, '');
@@ -195,6 +205,14 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
         }
         if (in_array($status, ['pending', 'underpaid', 'detected', 'confirmed'], true)) {
             return $same ? true : __('A Zcash payment for an earlier total of this order may already be on its way. Contact the store before you pay again.', 'cipherpay-for-woocommerce');
+        }
+        $arrived = (int) ($invoice['received_zatoshis'] ?? 0) + (int) ($invoice['late_zatoshis'] ?? 0);
+        if ($status === 'expired' && $arrived > 0 && $order->get_meta('_cipherpay_told_invoice_id') !== $id) {
+            // Say it once. Whoever goes on after that has settled it.
+            $order->update_meta_data('_cipherpay_told_invoice_id', $id);
+            $order->save();
+            /* translators: %s: ZEC amount */
+            return sprintf(__('%s ZEC arrived for this order, but too late or not in full. It does not count. Settle it with the store before you pay again. To pay the full amount anyway, try again.', 'cipherpay-for-woocommerce'), CipherPay_Till::zec($arrived));
         }
         return false;
     }

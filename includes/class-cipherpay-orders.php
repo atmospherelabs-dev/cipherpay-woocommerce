@@ -10,8 +10,10 @@ class CipherPay_Orders {
     const CURRENT = '_cipherpay_invoice_id';
     /** One row for every invoice this order ever had, so a payment to an older one is still found. */
     const ANY = '_cipherpay_any_invoice_id';
-    /** Invoice ID => the order total and currency it was made for. */
-    const TOTALS = '_cipherpay_invoice_totals';
+    /** Followed by an invoice ID: the order total and currency it was made for. */
+    const TOTAL = '_cipherpay_total_';
+    /** One row for every problem already written on the order, as events can be repeated. */
+    const NOTED = '_cipherpay_noted';
     /** The invoice that paid the order. */
     const PAID = '_cipherpay_paid_invoice_id';
 
@@ -32,18 +34,21 @@ class CipherPay_Orders {
 
     public static function remember($order, $invoice) {
         $id = $invoice['invoice_id'];
-        $totals = $order->get_meta(self::TOTALS);
-        $totals = is_array($totals) ? $totals : [];
-        $totals[$id] = self::total($order);
         $order->update_meta_data(self::CURRENT, $id);
         $order->add_meta_data(self::ANY, $id);
-        $order->update_meta_data(self::TOTALS, $totals);
+        $order->update_meta_data(self::TOTAL . $id, self::total($order));
     }
 
-    /** Whether the order still has the total the invoice was made for. Orders from before 1.1.0 have no record. */
-    public static function same_total($order, $invoice_id) {
-        $totals = $order->get_meta(self::TOTALS);
-        return !is_array($totals) || !isset($totals[$invoice_id]) || $totals[$invoice_id] === self::total($order);
+    /**
+     * Whether the order still has the total the invoice was made for. Orders from before 1.1.0
+     * have no record of it, so there the invoice itself says what it asked for.
+     */
+    public static function same_total($order, $invoice_id, $invoice) {
+        $made_for = $order->get_meta(self::TOTAL . $invoice_id);
+        if (!$made_for && isset($invoice['amount'], $invoice['currency'])) {
+            $made_for = wc_format_decimal($invoice['amount'], wc_get_price_decimals()) . ' ' . $invoice['currency'];
+        }
+        return $made_for === self::total($order);
     }
 
     public static function is_pos($order) {
@@ -55,23 +60,60 @@ class CipherPay_Orders {
      * because another request is working on the same order, and the sender should try again.
      */
     public static function apply($order, $invoice_id, $event, $txid) {
-        // By order, not by invoice: two invoices of one order must not both pay it.
-        $id = $order->get_id();
-        if (!self::lock($id)) {
-            return false;
+        return self::alone($order->get_id(), function ($order) use ($invoice_id, $event, $txid) {
+            return !$order || self::apply_locked($order, $invoice_id, $event, $txid);
+        });
+    }
+
+    /**
+     * Run $work with the order as it is stored now, while no other request makes invoices for
+     * it or applies payments to it. False if another request keeps it busy for $wait seconds.
+     */
+    public static function alone($order_id, $work, $wait = 0) {
+        while (!self::lock($order_id)) {
+            if ($wait-- <= 0) {
+                return false;
+            }
+            sleep(1);
         }
         try {
-            // Read again: the order may have changed while another request held the lock.
-            $order = wc_get_order($id);
-            return !$order || self::apply_locked($order, $invoice_id, $event, $txid);
+            return $work(self::fresh($order_id));
         } finally {
-            self::unlock($id);
+            self::unlock($order_id);
         }
     }
 
-    /** Also true for shops that move paid orders to a status of their own. */
+    /** The stored order. WooCommerce may otherwise return the one this request read earlier. */
+    public static function fresh($order_id) {
+        clean_post_cache($order_id);
+        wp_cache_delete(WC_Order::generate_meta_cache_key($order_id, 'orders'), 'orders');
+        $store = WC_Data_Store::load('order');
+        if ($store->has_callable('clear_cached_data')) {
+            $store->clear_cached_data([$order_id]);
+        }
+        if (class_exists('Automattic\\WooCommerce\\Caches\\OrderCache')) {
+            wc_get_container()->get('Automattic\\WooCommerce\\Caches\\OrderCache')->remove($order_id);
+        }
+        return wc_get_order($order_id);
+    }
+
+    /**
+     * Also true for shops that move paid orders to a status of their own, but not for a paid
+     * order that was opened again to be paid.
+     */
     public static function is_paid($order) {
-        return $order->is_paid() || $order->get_date_paid();
+        return $order->is_paid() || ($order->get_date_paid() && !$order->needs_payment());
+    }
+
+    /** Write a problem on the order once, however often its event is repeated. */
+    private static function note_once($order, $key, $note) {
+        if (!in_array($key, array_map(function ($row) {
+            return is_object($row) ? $row->value : $row;
+        }, $order->get_meta(self::NOTED, false)), true)) {
+            $order->add_meta_data(self::NOTED, $key);
+            $order->save();
+            $order->add_order_note($note);
+        }
     }
 
     private static function apply_locked($order, $invoice_id, $event, $txid) {
@@ -97,7 +139,7 @@ class CipherPay_Orders {
                 return self::confirm($order, $invoice_id, $txid);
 
             case 'late_payment':
-                $order->add_order_note(sprintf(
+                self::note_once($order, "late $invoice_id $txid", sprintf(
                     'CipherPay: A payment arrived after invoice %1$s was closed (txid: %2$s). It does not count towards this order. Refund it or settle it with the customer.',
                     $invoice_id,
                     $txid ?: 'unknown'
@@ -123,11 +165,18 @@ class CipherPay_Orders {
             $order->save();
             // Orders paid before 1.1.0 have no paid invoice: the same event may just be repeated.
             if ($paid_by || $order->get_transaction_id() !== $txid) {
-                $order->add_order_note(sprintf('CipherPay: Invoice %1$s was also paid (txid: %2$s), but this order was already paid. Refund it.', $invoice_id, $txid));
+                self::note_once($order, "also $invoice_id", sprintf('CipherPay: Invoice %1$s was also paid (txid: %2$s), but this order was already paid. Refund it.', $invoice_id, $txid));
             }
             return true;
         }
-        if (!self::same_total($order, $invoice_id)) {
+        $invoice = [];
+        if (!$order->get_meta(self::TOTAL . $invoice_id)) {
+            list($code, $invoice) = CipherPay_API::from_settings()->get($invoice_id);
+            if ($code !== 200) {
+                return false;
+            }
+        }
+        if (!self::same_total($order, $invoice_id, $invoice)) {
             $note = sprintf(
                 'CipherPay: Invoice %1$s was paid (txid: %2$s), but the order total changed after it was made. The order is not marked as paid. Check the amount.',
                 $invoice_id,
@@ -140,15 +189,16 @@ class CipherPay_Orders {
             }
             return true;
         }
-        $order->update_meta_data(self::PAID, $invoice_id);
         $order->set_payment_method('cipherpay');
         $order->save();
         $order->payment_complete($txid);
         // Another plugin can stop WooCommerce here. Then it is tried again, not reported as done.
-        $order = wc_get_order($order->get_id());
+        $order = self::fresh($order->get_id());
         if (!$order || !self::is_paid($order)) {
             return false;
         }
+        $order->update_meta_data(self::PAID, $invoice_id);
+        $order->save();
         $order->add_order_note('CipherPay: Payment confirmed on-chain.');
         return true;
     }
@@ -158,7 +208,7 @@ class CipherPay_Orders {
         global $wpdb;
         $name = 'cipherpay_lock_' . (int) $order_id;
         // phpcs:disable WordPress.DB.DirectDatabaseQuery -- must bypass the options cache to be atomic
-        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND CAST(option_value AS UNSIGNED) < %d", $name, time() - 60));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND CAST(option_value AS UNSIGNED) < %d", $name, time() - 120));
         return 1 === (int) $wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $name, (string) time()));
         // phpcs:enable
     }
