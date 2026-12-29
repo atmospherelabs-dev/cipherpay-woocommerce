@@ -183,6 +183,11 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
         if (!$id) {
             return false;
         }
+        if (!CipherPay_Orders::has($order, CipherPay_Orders::ANY, $id)) {
+            // Made before 1.1.0. A late payment must still find this order once it is replaced.
+            $order->add_meta_data(CipherPay_Orders::ANY, $id);
+            $order->save();
+        }
         list($code, $invoice) = $api->get($id);
         if ($code === 404) {
             return false;
@@ -206,10 +211,14 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
         if (in_array($status, ['pending', 'underpaid', 'detected', 'confirmed'], true)) {
             return $same ? true : __('A Zcash payment for an earlier total of this order may already be on its way. Contact the store before you pay again.', 'cipherpay-for-woocommerce');
         }
-        $arrived = (int) ($invoice['received_zatoshis'] ?? 0) + (int) ($invoice['late_zatoshis'] ?? 0);
-        if ($status === 'expired' && $arrived > 0 && $order->get_meta('_cipherpay_told_invoice_id') !== $id) {
+        $arrived = CipherPay_Orders::money($invoice);
+        if ($status === 'expired' && $arrived > 0 && $order->get_meta(CipherPay_Orders::TOLD) !== $id) {
+            if (CipherPay_Till::active()) {
+                // The till's page says it, until the cashier confirms having read it.
+                return true;
+            }
             // Say it once. Whoever goes on after that has settled it.
-            $order->update_meta_data('_cipherpay_told_invoice_id', $id);
+            $order->update_meta_data(CipherPay_Orders::TOLD, $id);
             $order->save();
             /* translators: %s: ZEC amount */
             return sprintf(__('%s ZEC arrived for this order, but too late or not in full. It does not count. Settle it with the store before you pay again. To pay the full amount anyway, try again.', 'cipherpay-for-woocommerce'), CipherPay_Till::zec($arrived));

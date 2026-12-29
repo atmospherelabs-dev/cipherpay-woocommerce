@@ -37,9 +37,12 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
     var data = <?php echo wp_json_encode($data, JSON_HEX_TAG | JSON_HEX_AMP); ?>;
     var qr = document.getElementById('qr'), text = document.getElementById('text');
     var cancel = document.getElementById('cancel'), back = document.getElementById('back');
-    var done = false, warned = false, shown = '', left = '';
+    var done = false, warned = false, shown = '', left = '', failures = 0;
 
     function show(state, value) {
+        // After a while without an answer the code may have expired or been replaced.
+        failures = state === 'offline' ? failures + 1 : 0;
+        if (failures >= 3) qr.hidden = true;
         if (state === shown && (value || '') === left) return;
         var open = state === 'pending' || state === 'underpaid';
         if (state === 'underpaid' && value !== left) qr.src = data.qr + '?left=' + encodeURIComponent(value);
@@ -50,8 +53,8 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
         back.hidden = state === 'pending' || state === 'offline' || state === 'paid';
     }
 
-    function call(method) {
-        return fetch(data.status, { method: method, cache: 'no-store', credentials: 'omit' }).then(function (r) {
+    function call(method, more) {
+        return fetch(data.status + (more || ''), { method: method, cache: 'no-store', credentials: 'omit' }).then(function (r) {
             // Another code has taken this one's place, for example after the cart changed.
             if (r.status === 404 && method === 'GET') return { state: 'closed' };
             if (!r.ok) throw new Error(r.status);
@@ -83,6 +86,15 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
         if (!warned && (shown === 'detected' || shown === 'underpaid')) {
             warned = true;
             text.textContent = data.text.leave;
+            return;
+        }
+        if (shown === 'late') {
+            // Until this is noted, choosing Zcash again brings this message back.
+            back.disabled = true;
+            call('DELETE', '&read=1').then(function (r) {
+                if (!r.read) throw new Error();
+                history.back();
+            }).catch(function () { text.textContent = data.text.retry; }).then(function () { back.disabled = false; });
             return;
         }
         history.back();

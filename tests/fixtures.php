@@ -3,7 +3,7 @@
 define('ABSPATH', __DIR__);
 class WC_Payment_Gateway { function get_option($key, $default = '') { return $default; } }
 class FixtureOrder {
-    public $meta = [], $stuck = false, $status = 'pending', $total = '12.50', $notes = [], $txid = '', $method = 'cipherpay';
+    public $meta = [], $stuck = false, $mute = false, $cash = false, $status = 'pending', $total = '12.50', $notes = [], $txid = '', $method = 'cipherpay';
     function get_id() { return 1; }
     function get_order_key() { return 'wc_order_fixture'; }
     function get_order_number() { return '1042'; }
@@ -17,12 +17,12 @@ class FixtureOrder {
     function update_meta_data($key, $value) { $this->meta[$key] = [$value]; }
     function add_meta_data($key, $value) { $this->meta[$key][] = $value; }
     function save() {}
-    function add_order_note($note) { $this->notes[] = $note; }
+    function add_order_note($note) { if ($this->mute) return 0; $this->notes[] = $note; return count($this->notes); }
     function update_status($status, $note = '') { $this->status = $status; $this->notes[] = $note; }
     function get_date_paid() { return $this->is_paid() ? new DateTime() : null; }
     function needs_payment() { return $this->status === 'pending'; }
     function is_paid() { return $this->status === 'processing'; }
-    function payment_complete($txid) { if ($this->stuck) return false; $this->status = 'processing'; $this->txid = $txid; }
+    function payment_complete($txid) { if ($this->stuck) return false; if ($this->cash) { $this->status = 'processing'; $this->txid = 'cash'; return false; } $this->status = 'processing'; $this->txid = $txid; }
     function get_checkout_order_received_url() { return 'https://store.test/checkout/order-received/1/'; }
     // Names, emails and addresses must never be read, let alone sent.
     function __call($name, $args) { throw new Exception('Unexpected buyer data access: ' . $name); }

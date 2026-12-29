@@ -16,6 +16,8 @@ class CipherPay_Orders {
     const NOTED = '_cipherpay_noted';
     /** The invoice that paid the order. */
     const PAID = '_cipherpay_paid_invoice_id';
+    /** The closed invoice whose money staff or the buyer were told about. */
+    const TOLD = '_cipherpay_told_invoice_id';
 
     public static function find($invoice_id) {
         foreach ([self::ANY, self::CURRENT] as $key) {
@@ -46,9 +48,13 @@ class CipherPay_Orders {
     public static function same_total($order, $invoice_id, $invoice) {
         $made_for = $order->get_meta(self::TOTAL . $invoice_id);
         if (!$made_for && isset($invoice['amount'], $invoice['currency'])) {
-            $made_for = wc_format_decimal($invoice['amount'], wc_get_price_decimals()) . ' ' . $invoice['currency'];
+            $made_for = self::invoice_total($invoice);
         }
         return $made_for === self::total($order);
+    }
+
+    private static function invoice_total($invoice) {
+        return wc_format_decimal($invoice['amount'], wc_get_price_decimals()) . ' ' . $invoice['currency'];
     }
 
     public static function is_pos($order) {
@@ -107,13 +113,22 @@ class CipherPay_Orders {
 
     /** Write a problem on the order once, however often its event is repeated. */
     private static function note_once($order, $key, $note) {
-        if (!in_array($key, array_map(function ($row) {
-            return is_object($row) ? $row->value : $row;
-        }, $order->get_meta(self::NOTED, false)), true)) {
+        // Written down as done only when it is: a note twice is better than none.
+        if (!self::has($order, self::NOTED, $key) && $order->add_order_note($note)) {
             $order->add_meta_data(self::NOTED, $key);
             $order->save();
-            $order->add_order_note($note);
         }
+    }
+
+    /** Whether one of the order's rows of this kind has this value. */
+    public static function has($order, $key, $value) {
+        return in_array($value, array_map(function ($row) {
+            return is_object($row) ? $row->value : $row;
+        }, $order->get_meta($key, false)), true);
+    }
+
+    public static function money($invoice) {
+        return (int) ($invoice['received_zatoshis'] ?? 0) + (int) ($invoice['late_zatoshis'] ?? 0);
     }
 
     private static function apply_locked($order, $invoice_id, $event, $txid) {
@@ -157,10 +172,11 @@ class CipherPay_Orders {
 
     private static function confirm($order, $invoice_id, $txid) {
         $paid_by = $order->get_meta(self::PAID);
+        // Already dealt with. It must not pay the order again after a refund opened it.
+        if ($paid_by === $invoice_id || self::has($order, self::NOTED, "also $invoice_id")) {
+            return true;
+        }
         if (self::is_paid($order)) {
-            if ($paid_by === $invoice_id) {
-                return true;
-            }
             $order->update_meta_data(self::PAID, $paid_by ?: $invoice_id);
             $order->save();
             // Orders paid before 1.1.0 have no paid invoice: the same event may just be repeated.
@@ -169,14 +185,18 @@ class CipherPay_Orders {
             }
             return true;
         }
-        $invoice = [];
         if (!$order->get_meta(self::TOTAL . $invoice_id)) {
             list($code, $invoice) = CipherPay_API::from_settings()->get($invoice_id);
-            if ($code !== 200) {
+            // The order may have been changed or paid while the API answered.
+            $order = self::fresh($order->get_id());
+            if ($code !== 200 || !isset($invoice['amount'], $invoice['currency']) || !$order) {
                 return false;
             }
+            $order->update_meta_data(self::TOTAL . $invoice_id, self::invoice_total($invoice));
+            $order->save();
+            return self::confirm($order, $invoice_id, $txid);
         }
-        if (!self::same_total($order, $invoice_id, $invoice)) {
+        if (!self::same_total($order, $invoice_id, [])) {
             $note = sprintf(
                 'CipherPay: Invoice %1$s was paid (txid: %2$s), but the order total changed after it was made. The order is not marked as paid. Check the amount.',
                 $invoice_id,
@@ -190,12 +210,15 @@ class CipherPay_Orders {
             return true;
         }
         $order->set_payment_method('cipherpay');
-        $order->save();
         $order->payment_complete($txid);
         // Another plugin can stop WooCommerce here. Then it is tried again, not reported as done.
         $order = self::fresh($order->get_id());
         if (!$order || !self::is_paid($order)) {
             return false;
+        }
+        if ($txid && $order->get_transaction_id() !== $txid) {
+            // Paid some other way in the meantime, so this payment is one too many.
+            return self::confirm($order, $invoice_id, $txid);
         }
         $order->update_meta_data(self::PAID, $invoice_id);
         $order->save();

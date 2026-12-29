@@ -62,6 +62,20 @@ check(pay() === 'failure' && strpos($notice, '0.25000000 ZEC') === 0, 'money for
 check(pay() === 'success' && count($requests) === 2, 'then a new one can be made');
 $money = null;
 
+start(); pay(); event('confirmed', 'inv_1'); $order->status = 'pending'; event('confirmed', 'inv_1');
+check(!$order->is_paid(), 'a repeated confirmation does not pay an order opened again after a refund');
+start(); pay(); $order->status = 'processing'; $order->txid = 'cash'; event('confirmed', 'inv_1'); $order->status = 'pending'; event('confirmed', 'inv_1');
+check(!$order->is_paid(), 'nor does one that was one too many');
+
+start(); pay(); $order->cash = true; event('confirmed', 'inv_1');
+check(strpos(end($order->notes), 'already paid') !== false, 'cash taken at the same moment makes the Zcash payment one too many');
+
+start(); pay(); $order->mute = true; event('late_payment', 'inv_1'); $order->mute = false; event('late_payment', 'inv_1');
+check(count(preg_grep('/does not count/', $order->notes)) === 1, 'a note that could not be written is written the next time');
+
+start(); $order->meta['_cipherpay_invoice_id'] = ['old']; $invoices['old'] = 'pending'; $order->total = '20.00'; pay();
+check($invoices['old'] === 'expired' && CipherPay_Orders::has($order, CipherPay_Orders::ANY, 'old'), 'a replaced invoice from before 1.1.0 still finds its order');
+
 start(); pay(); $wpdb->locked = true;
 check(event('confirmed', 'inv_1') === false && !$order->is_paid(), 'a busy invoice asks the sender to try again');
 echo "Order handling verified\n";

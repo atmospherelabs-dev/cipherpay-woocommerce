@@ -39,13 +39,15 @@ class CipherPay_Till {
     /**
      * The order key gives access, as on WooCommerce's own payment and order-received pages.
      * Only for sales made at a till, and only for the invoice the page was opened with: a page
-     * left open must not show or cancel a newer one.
+     * left open must not show or cancel a newer one. While one is being replaced the order has
+     * no current invoice, and nobody can say yet whether a payment came first.
      */
     private static function order($id, $key, $invoice) {
         $order = is_scalar($id) ? wc_get_order(absint($id)) : null;
         return $order && is_string($key) && $key !== '' && $order->key_is_valid($key)
             && function_exists('wcpos_checkout_url') && CipherPay_Orders::is_pos($order)
-            && is_string($invoice) && $invoice !== '' && $order->get_meta(CipherPay_Orders::CURRENT) === $invoice
+            && is_string($invoice) && $invoice !== '' && in_array($order->get_meta(CipherPay_Orders::CURRENT), ['', $invoice], true)
+            && CipherPay_Orders::has($order, CipherPay_Orders::ANY, $invoice)
             ? $order : null;
     }
 
@@ -78,7 +80,7 @@ class CipherPay_Till {
         if (in_array($status, ['pending', 'detected'], true)) {
             return ['state' => $status];
         }
-        $arrived = (int) ($invoice['received_zatoshis'] ?? 0) + (int) ($invoice['late_zatoshis'] ?? 0);
+        $arrived = CipherPay_Orders::money($invoice);
         return $status === 'expired' && $arrived > 0
             ? ['state' => 'late', 'left' => self::zec($arrived)]
             : ['state' => 'closed'];
@@ -93,7 +95,8 @@ class CipherPay_Till {
         if (!$order) {
             return new WP_REST_Response(['error' => 'Order not found'], 404);
         }
-        list($code, $invoice) = CipherPay_API::from_settings()->get($order->get_meta(CipherPay_Orders::CURRENT));
+        $id = $order->get_meta(CipherPay_Orders::CURRENT);
+        list($code, $invoice) = $id ? CipherPay_API::from_settings()->get($id) : [0, []];
         $response = new WP_REST_Response(self::state($order, $code, $invoice));
         $response->header('Cache-Control', 'no-store');
         return $response;
@@ -104,7 +107,20 @@ class CipherPay_Till {
         if (!$order) {
             return new WP_REST_Response(['error' => 'Order not found'], 404);
         }
-        $cancelled = CipherPay_API::from_settings()->cancel($order->get_meta(CipherPay_Orders::CURRENT));
+        $id = $order->get_meta(CipherPay_Orders::CURRENT);
+        $api = CipherPay_API::from_settings();
+        if ($request->get_param('read')) {
+            // The cashier has read that money arrived for this closed code.
+            list($code, $invoice) = $id ? $api->get($id) : [0, []];
+            $read = $code === 200 && ($invoice['status'] ?? '') === 'expired' && CipherPay_Orders::money($invoice) > 0
+                && CipherPay_Orders::alone($order->get_id(), function ($order) use ($id) {
+                    $order->update_meta_data(CipherPay_Orders::TOLD, $id);
+                    $order->save();
+                    return true;
+                }, 5);
+            return new WP_REST_Response(['read' => $read]);
+        }
+        $cancelled = $id && $api->cancel($id);
         return new WP_REST_Response(['cancelled' => $cancelled]);
     }
 
@@ -138,6 +154,7 @@ class CipherPay_Till {
                 /* translators: %s: ZEC amount */
                 'late'      => __('%s ZEC arrived, but not the full amount in time. It does not count for this sale. Settle it with the customer before you charge again.', 'cipherpay-for-woocommerce'),
                 'offline'   => __('Connection lost. Trying again.', 'cipherpay-for-woocommerce'),
+                'retry'     => __('Connection lost. Money arrived for this sale, so settle it with the customer. Press again to go back.', 'cipherpay-for-woocommerce'),
                 'cancelled' => __('Payment canceled. Go back to choose another way to pay.', 'cipherpay-for-woocommerce'),
                 'failed'    => __('This payment could not be canceled. Check whether the customer has paid.', 'cipherpay-for-woocommerce'),
             ],
