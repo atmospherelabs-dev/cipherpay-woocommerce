@@ -35,7 +35,7 @@ maintainer's review, and never merge such a change automatically:
   `AGENTS.override.md`, `CLAUDE.md`, `.cursor/`, `.cursorrules`, `.claude/`,
   `.agents/` and `SKILL.md` files.
 - Payment gateway and webhook handling: `cipherpay-for-woocommerce.php`,
-  `includes/`, `uninstall.php`.
+  `includes/`, `templates/`, `uninstall.php`.
 - Checkout script served to customers: `assets/js/`.
 - Release build and plugin listing: `scripts/package.py`, `readme.txt`,
   `.github/workflows/`.

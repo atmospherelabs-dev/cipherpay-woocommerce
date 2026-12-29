@@ -3,7 +3,7 @@
  * Plugin Name: CipherPay for WooCommerce
  * Plugin URI: https://github.com/atmospherelabs-dev/cipherpay-woocommerce
  * Description: Accept shielded Zcash (ZEC) payments via CipherPay — fully private, non-custodial.
- * Version: 1.0.3
+ * Version: 1.1.0
  * Author: CipherPay
  * Author URI: https://cipherpay.app
  * License: GPLv2 or later
@@ -17,7 +17,7 @@
 
 defined('ABSPATH') || exit;
 
-define('CIPHERPAY_WC_VERSION', '1.0.3');
+define('CIPHERPAY_WC_VERSION', '1.1.0');
 define('CIPHERPAY_WC_PLUGIN_DIR', plugin_dir_path(__FILE__));
 
 add_action('before_woocommerce_init', function () {
@@ -55,7 +55,11 @@ function cipherpay_wc_init() {
         return;
     }
 
+    require_once CIPHERPAY_WC_PLUGIN_DIR . 'includes/class-cipherpay-api.php';
+    require_once CIPHERPAY_WC_PLUGIN_DIR . 'includes/class-cipherpay-orders.php';
+    require_once CIPHERPAY_WC_PLUGIN_DIR . 'includes/class-cipherpay-till.php';
     require_once CIPHERPAY_WC_PLUGIN_DIR . 'includes/class-wc-gateway-cipherpay.php';
+    CipherPay_Till::init();
 
     add_filter('woocommerce_payment_gateways', function ($gateways) {
         $gateways[] = 'WC_Gateway_CipherPay';
@@ -64,6 +68,9 @@ function cipherpay_wc_init() {
 }
 
 add_action('rest_api_init', function () {
+    if (!class_exists('CipherPay_Orders')) {
+        return;
+    }
     register_rest_route('cipherpay/v1', '/webhook', [
         'methods'  => 'POST',
         'callback' => 'cipherpay_handle_webhook',
@@ -107,41 +114,14 @@ function cipherpay_handle_webhook(WP_REST_Request $request) {
     $invoice_id = sanitize_text_field($data['invoice_id']);
     $event = sanitize_text_field($data['event']);
 
-    // phpcs:ignore WordPress.DB.SlowDBQuery -- required to look up order by invoice ID
-    $orders = wc_get_orders([
-        'meta_key'   => '_cipherpay_invoice_id',
-        'meta_value' => $invoice_id,
-        'limit'      => 1,
-    ]);
+    $txid = is_string($data['txid'] ?? null) ? sanitize_text_field($data['txid']) : '';
 
-    if (empty($orders)) {
+    $order = CipherPay_Orders::find($invoice_id);
+    if (!$order) {
         return new WP_REST_Response(['error' => 'Order not found'], 404);
     }
-
-    $order = $orders[0];
-
-    switch ($event) {
-        case 'detected':
-            $order->add_order_note(
-                sprintf('CipherPay: Payment detected in mempool (txid: %s)',
-                    sanitize_text_field($data['txid'] ?? 'unknown'))
-            );
-            // Guard against out-of-order delivery: never downgrade a paid order.
-            if (!$order->is_paid()) {
-                $order->update_status('on-hold', 'CipherPay payment detected, awaiting confirmation.');
-            }
-            break;
-
-        case 'confirmed':
-            $order->payment_complete(sanitize_text_field($data['txid'] ?? ''));
-            $order->add_order_note('CipherPay: Payment confirmed on-chain.');
-            break;
-
-        case 'expired':
-            if (!$order->is_paid()) {
-                $order->update_status('cancelled', 'CipherPay: Payment expired.');
-            }
-            break;
+    if (!CipherPay_Orders::apply($order, $invoice_id, $event, $txid)) {
+        return new WP_REST_Response(['error' => 'Order is being updated, try again'], 503);
     }
 
     return new WP_REST_Response(['status' => 'ok']);

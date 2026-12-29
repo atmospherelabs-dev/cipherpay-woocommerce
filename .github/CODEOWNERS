@@ -21,6 +21,7 @@ SKILL.md                                @Kenbak
 # Payment gateway and webhook handling.
 /cipherpay-for-woocommerce.php          @Kenbak
 /includes/                              @Kenbak
+/templates/                             @Kenbak
 /uninstall.php                          @Kenbak
 
 # Checkout script served to customers.
