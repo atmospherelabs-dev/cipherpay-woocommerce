@@ -1,0 +1,43 @@
+<?php
+/** What each payment event does to an order, and when a new invoice is made. */
+require __DIR__ . '/fixtures.php';
+function start($total = '12.50') {
+    global $order, $invoices, $requests, $notice;
+    $order = new FixtureOrder();
+    $order->total = $total;
+    $invoices = $requests = [];
+    $notice = null;
+}
+function pay() { return $GLOBALS['gateway']->process_payment(1)['result']; }
+function event($name, $id, $txid = 'tx') { return CipherPay_Orders::apply($GLOBALS['order'], $id, $name, $txid); }
+
+start(); pay(); pay();
+check(count($requests) === 1, 'an open invoice is used again');
+event('detected', 'inv_1'); check($order->status === 'on-hold', 'detected holds the order');
+event('confirmed', 'inv_1'); check($order->is_paid() && $order->txid === 'tx', 'confirmed pays the order');
+$notes = count($order->notes); event('confirmed', 'inv_1'); check(count($order->notes) === $notes, 'a repeated event does nothing');
+event('expired', 'inv_1'); check($order->is_paid(), 'a paid order is never canceled');
+
+start(); pay(); $order->total = '20.00'; pay();
+check($invoices === ['inv_1' => 'expired', 'inv_2' => 'pending'], 'a new total cancels the old invoice');
+event('expired', 'inv_1'); check($order->status === 'pending', 'the old invoice cannot cancel the order');
+event('late_payment', 'inv_1'); check(!$order->is_paid(), 'a late payment never pays the order');
+event('confirmed', 'inv_1'); check($order->status === 'on-hold', 'a payment for the old total never pays the order');
+event('confirmed', 'inv_2', 'tx2'); check($order->is_paid() && $order->txid === 'tx2', 'the current invoice still can');
+
+foreach (['underpaid', 'detected', 'confirmed'] as $status) {
+    start(); pay(); $invoices['inv_1'] = $status; $order->total = '20.00';
+    check(pay() === 'failure' && $notice && count($requests) === 1, "no second payment is asked for while one is $status");
+}
+
+start(); pay(); $invoices['inv_1'] = 'expired'; pay();
+check(count($requests) === 2 && $requests[0]['headers']['Idempotency-Key'] !== $requests[1]['headers']['Idempotency-Key'], 'an expired invoice is replaced');
+event('confirmed', 'inv_1'); check($order->is_paid(), 'the earlier invoice still pays the order if its total matches');
+event('confirmed', 'inv_2', 'tx2'); check(strpos(end($order->notes), 'already paid') !== false, 'a second payment is reported');
+
+start(); pay(); $order->method = 'cod'; event('expired', 'inv_1');
+check($order->status === 'pending', 'an order now paid another way is left alone');
+
+start(); pay(); $wpdb->locked = true;
+check(event('confirmed', 'inv_1') === false && !$order->is_paid(), 'a busy invoice asks the sender to try again');
+echo "Order handling verified\n";

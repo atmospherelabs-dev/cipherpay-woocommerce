@@ -4,7 +4,7 @@ Tags: zcash, payment, privacy, crypto, woocommerce
 Requires at least: 5.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.0.3
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -38,7 +38,7 @@ and receive webhook notifications when payments are confirmed. The following dat
 CipherPay when a customer checks out:
 
 * Order total and currency
-* Customer shipping name and address (used to display on the invoice)
+* Order number, and the names and quantities of the items
 
 No data is sent unless a customer actively initiates a Zcash payment.
 
@@ -66,6 +66,18 @@ If you are self-hosting CipherPay, data is sent to your own instance instead.
 
 **Checkout Page URL:** The base URL for the CipherPay hosted checkout (default: `https://cipherpay.app`).
 
+== WooCommerce POS (WCPOS) ==
+
+Zcash can be taken at a WCPOS till. WCPOS needs its Pro version to use gateways other than Cash and Card.
+
+1. Set up this plugin as above
+2. In WCPOS, open Settings > Checkout > Payment gateways and turn on CipherPay. Keep its order status on Completed
+3. At the till, open Store checkout, choose Zcash and press Charge
+
+The till shows a code for the customer to scan and finishes the sale once the payment is confirmed. If the sale is interrupted, choose Zcash again on the same order: the same payment is picked up. Refunds are sent from your own wallet.
+
+This plugin is not made or certified by WCPOS. Self-hosted CipherPay servers must be up to date for part payments to show the right remaining amount in the code.
+
 == Frequently Asked Questions ==
 
 = Is this custodial? =
@@ -78,6 +90,16 @@ Yes. Change the API URL and Checkout Page URL to point to your own CipherPay ins
 Invoices are denominated in your store's configured currency and automatically converted to ZEC at the current market rate.
 
 == Changelog ==
+
+= 1.1.0 =
+* Add: take Zcash at a WooCommerce POS (WCPOS) till
+* Add: the CipherPay dashboard shows the order number
+* Fix: opening the payment page again uses the same invoice instead of making another
+* Fix: an old invoice that expires no longer cancels an order with a newer one
+* Fix: a payment to an older invoice of the same order is found. If the order total changed since, the order is put on hold instead of marked as paid
+* Fix: payments that arrive after an invoice closed are noted on the order
+* Fix: invoices use the currency of the order
+* Docs: correct the list of data sent to CipherPay
 
 = 1.0.3 =
 * Privacy: stop sending buyer shipping identity and address fields to CipherPay

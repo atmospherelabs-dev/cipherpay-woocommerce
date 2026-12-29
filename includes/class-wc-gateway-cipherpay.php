@@ -85,6 +85,9 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
         if ($this->description) {
             echo '<p>' . wp_kses_post($this->description) . '</p>';
         }
+        if (CipherPay_Till::active()) {
+            return;
+        }
         echo '<p style="font-size: 12px; color: #666;">' . esc_html__('You will be redirected to a secure CipherPay checkout page to complete your payment with shielded ZEC.', 'cipherpay-for-woocommerce') . '</p>';
     }
 
@@ -96,39 +99,33 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
             return ['result' => 'failure'];
         }
 
+        $api = new CipherPay_API($this->api_url, $this->api_key);
+        $reuse = $this->open_invoice($api, $order);
+        if (is_string($reuse)) {
+            wc_add_notice($reuse, 'error');
+            return ['result' => 'failure'];
+        }
+        if ($reuse) {
+            return $this->go_to_payment($order);
+        }
+
         $items_summary = [];
         foreach ($order->get_items() as $item) {
             $items_summary[] = $item->get_name() . ' x' . $item->get_quantity();
         }
 
-        $store_currency = get_woocommerce_currency();
-
         $payload = [
-            'amount'           => floatval($order->get_total()),
-            'currency'         => $store_currency,
-            'product_name'     => implode(', ', $items_summary),
+            'amount'       => floatval($order->get_total()),
+            'currency'     => $order->get_currency(),
+            'product_name' => implode(', ', $items_summary),
+            'reference'    => (string) $order->get_order_number(),
         ];
 
-        $response = wp_remote_post($this->api_url . '/api/invoices', [
-            'timeout' => 30,
-            'headers' => [
-                'Content-Type'  => 'application/json',
-                'Authorization' => 'Bearer ' . $this->api_key,
-            ],
-            'body' => wp_json_encode($payload),
-        ]);
-
-        if (is_wp_error($response)) {
-            wc_add_notice(
-                /* translators: %s: error message */
-                sprintf(__('CipherPay error: %s', 'cipherpay-for-woocommerce'), esc_html($response->get_error_message())),
-                'error'
-            );
-            return ['result' => 'failure'];
-        }
-
-        $code = wp_remote_retrieve_response_code($response);
-        $body = json_decode(wp_remote_retrieve_body($response), true);
+        // Asking twice for the same order, total and attempt gives the same invoice, for
+        // example when the first answer was lost. Every invoice already made is an attempt.
+        $attempt = count($order->get_meta(CipherPay_Orders::ANY, false));
+        $key = 'wc-' . hash('sha256', $order->get_order_key() . '|' . wp_json_encode($payload) . '|' . $attempt);
+        list($code, $body) = $api->create($payload, $key);
 
         if ($code < 200 || $code >= 300 || empty($body['invoice_id'])) {
             $error_msg = $body['error'] ?? __('Failed to create CipherPay invoice', 'cipherpay-for-woocommerce');
@@ -140,28 +137,80 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
             return ['result' => 'failure'];
         }
 
-        $invoice_id = sanitize_text_field($body['invoice_id']);
+        $body['invoice_id'] = sanitize_text_field($body['invoice_id']);
         $memo_code = sanitize_text_field($body['memo_code'] ?? '');
+        $token = $body['checkout_token'] ?? '';
 
-        $order->update_meta_data('_cipherpay_invoice_id', $invoice_id);
+        CipherPay_Orders::remember($order, $body);
         $order->update_meta_data('_cipherpay_memo_code', $memo_code);
-        $order->update_meta_data('_cipherpay_price_zec', floatval($body['price_zec']));
+        $order->update_meta_data('_cipherpay_price_zec', floatval($body['price_zec'] ?? 0));
+        $order->update_meta_data('_cipherpay_price_zec_text', number_format(floatval($body['price_zec'] ?? 0), 8, '.', ''));
+        $order->update_meta_data('_cipherpay_checkout_token', is_string($token) && preg_match('/\A[a-f0-9]{64}\z/', $token) ? $token : '');
         $order->save();
 
-        $order->update_status('pending', sprintf(
+        $note = sprintf(
             /* translators: 1: invoice ID, 2: memo code */
             __('CipherPay invoice created: %1$s (memo: %2$s)', 'cipherpay-for-woocommerce'),
-            esc_html($invoice_id),
+            esc_html($body['invoice_id']),
             esc_html($memo_code)
-        ));
+        );
+        if (CipherPay_Orders::is_pos($order)) {
+            // The till decides the status of an open sale.
+            $order->add_order_note($note);
+        } else {
+            $order->update_status('pending', $note);
+        }
+
+        return $this->go_to_payment($order);
+    }
+
+    /**
+     * Look at the order's current invoice before making another: true to keep using it, false
+     * to make a new one, or a message for the buyer when neither is safe.
+     */
+    private function open_invoice($api, $order) {
+        $id = $order->get_meta(CipherPay_Orders::CURRENT);
+        if (!$id) {
+            return false;
+        }
+        list($code, $invoice) = $api->get($id);
+        if ($code === 404) {
+            return false;
+        }
+        $status = $invoice['status'] ?? '';
+        if ($code !== 200 || $status === '') {
+            return __('CipherPay cannot be reached. Try again in a moment.', 'cipherpay-for-woocommerce');
+        }
+
+        $same = CipherPay_Orders::same_total($order, $id);
+        if ($status === 'pending') {
+            $expires = strtotime($invoice['expires_at'] ?? '');
+            if ($same) {
+                // One about to expire is left alone. If it is still paid in time, it pays the order.
+                return $expires === false || $expires - time() > 60;
+            }
+            if ($api->cancel($id)) {
+                return false;
+            }
+        }
+        if (in_array($status, ['pending', 'underpaid', 'detected', 'confirmed'], true)) {
+            return $same ? true : __('A Zcash payment for an earlier total of this order may already be on its way. Contact the store before you pay again.', 'cipherpay-for-woocommerce');
+        }
+        return false;
+    }
+
+    private function go_to_payment($order) {
+        if (CipherPay_Till::active()) {
+            return ['result' => 'success', 'redirect' => CipherPay_Till::url($order)];
+        }
 
         $checkout_base = rtrim(esc_url_raw($this->get_option('checkout_url', 'https://cipherpay.app')), '/');
         $return_url = urlencode($order->get_checkout_order_received_url());
-        $redirect_url = $checkout_base . '/pay/' . urlencode($invoice_id) . '?return_url=' . $return_url;
+        $redirect_url = $checkout_base . '/pay/' . urlencode($order->get_meta(CipherPay_Orders::CURRENT)) . '?return_url=' . $return_url;
         // Preserve the private checkout capability when using a custom checkout domain.
-        if (isset($body['checkout_token']) && is_string($body['checkout_token'])
-            && preg_match('/\A[a-f0-9]{64}\z/', $body['checkout_token'])) {
-            $redirect_url .= '#checkout=' . $body['checkout_token'];
+        $token = $order->get_meta('_cipherpay_checkout_token');
+        if ($token) {
+            $redirect_url .= '#checkout=' . $token;
         }
 
         return [
@@ -169,6 +218,4 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
             'redirect' => $redirect_url,
         ];
     }
-
-
 }

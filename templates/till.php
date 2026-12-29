@@ -1,0 +1,83 @@
+<?php
+/** Payment page for a till. Uses $order and $data from CipherPay_Till::page(). */
+defined('ABSPATH') || exit;
+?>
+<!doctype html>
+<html <?php language_attributes(); ?>>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title><?php esc_html_e('Pay with Zcash (ZEC)', 'cipherpay-for-woocommerce'); ?></title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#fff;color:#0f172a;font:16px/1.5 system-ui,sans-serif;text-align:center}
+main{width:100%;max-width:360px}
+.amount{font-size:36px;font-weight:700;line-height:1.2}
+.zec{color:#475569;font-variant-numeric:tabular-nums}
+#qr{display:block;width:100%;max-width:280px;margin:16px auto;image-rendering:pixelated}
+#text{min-height:3em;margin:16px 0}
+button{width:100%;min-height:48px;padding:10px;border:1px solid #94a3b8;border-radius:8px;background:#fff;color:inherit;font:inherit;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+    <div class="amount"><?php echo wp_kses_post($order->get_formatted_order_total()); ?></div>
+    <div class="zec"><?php echo esc_html($data['zec'] ? $data['zec'] . ' ZEC' : ''); ?></div>
+    <img id="qr" alt="<?php esc_attr_e('Zcash payment code', 'cipherpay-for-woocommerce'); ?>" src="<?php echo esc_url($data['qr']); ?>">
+    <p id="text" role="status"><?php echo esc_html($data['text']['pending']); ?></p>
+    <button id="cancel" type="button"><?php esc_html_e('Cancel payment', 'cipherpay-for-woocommerce'); ?></button>
+    <button id="back" type="button" hidden><?php esc_html_e('Go back', 'cipherpay-for-woocommerce'); ?></button>
+</main>
+<script>
+(function () {
+    var data = <?php echo wp_json_encode($data, JSON_HEX_TAG | JSON_HEX_AMP); ?>;
+    var qr = document.getElementById('qr'), text = document.getElementById('text');
+    var cancel = document.getElementById('cancel'), back = document.getElementById('back');
+    var done = false, shown = 'pending', left = '';
+
+    function show(state, value) {
+        if (state === shown && (value || '') === left) return;
+        var open = state === 'pending' || state === 'underpaid';
+        if (state === 'underpaid' && value !== left) qr.src = data.qr + '?left=' + encodeURIComponent(value);
+        if (state !== 'offline') qr.hidden = !open;
+        shown = state; left = value || '';
+        text.textContent = data.text[state].replace('%s', left);
+        cancel.hidden = !(state === 'pending' || state === 'offline');
+        back.hidden = state === 'pending' || state === 'offline' || state === 'paid';
+    }
+
+    function call(method) {
+        return fetch(data.status, { method: method, cache: 'no-store', credentials: 'omit' }).then(function (r) {
+            if (!r.ok) throw new Error(r.status);
+            return r.json();
+        });
+    }
+
+    function poll() {
+        if (done) return;
+        call('GET').then(function (r) {
+            if (done) return;
+            show(r.state, r.left);
+            if (r.state === 'paid') { done = true; location.replace(r.next); }
+            if (r.state === 'closed') done = true;
+        }).catch(function () { if (!done) show('offline'); }).then(function () { if (!done) setTimeout(poll, 3000); });
+    }
+
+    cancel.onclick = function () {
+        cancel.disabled = true;
+        call('DELETE').then(function (r) {
+            if (r.cancelled) { done = true; show('cancelled'); }
+            else if (!done) text.textContent = data.text.failed;
+        }).catch(function () { text.textContent = data.text.failed; }).then(function () { cancel.disabled = false; });
+    };
+    // Back to the till's payment page, which holds the cashier's sign-in.
+    back.onclick = function () { history.back(); };
+    poll();
+})();
+</script>
+</body>
+</html>
