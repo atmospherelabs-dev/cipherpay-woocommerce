@@ -38,6 +38,15 @@ event('confirmed', 'inv_2', 'tx2'); check(strpos(end($order->notes), 'already pa
 start(); pay(); $order->method = 'cod'; event('expired', 'inv_1');
 check($order->status === 'pending', 'an order now paid another way is left alone');
 
+start(); pay(); $order->stuck = true;
+check(event('confirmed', 'inv_1') === false && !$order->is_paid(), 'an order WooCommerce does not complete is tried again');
+$order->stuck = false;
+check(event('confirmed', 'inv_1') === true && $order->is_paid(), 'and completes the next time');
+
+start(); pay(); $order->total = '20.00';
+$onCancel = function () { event('expired', 'inv_1'); }; pay(); $onCancel = null;
+check($order->status === 'pending', 'canceling an old invoice does not cancel the order, even if its event comes first');
+
 start(); pay(); $wpdb->locked = true;
 check(event('confirmed', 'inv_1') === false && !$order->is_paid(), 'a busy invoice asks the sender to try again');
 echo "Order handling verified\n";

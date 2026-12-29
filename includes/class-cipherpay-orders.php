@@ -51,29 +51,33 @@ class CipherPay_Orders {
     }
 
     /**
-     * Apply a payment event to its order. False means another request is working on the
-     * same invoice, and the sender should try again.
+     * Apply a payment event to its order. False means it could not be applied now, for example
+     * because another request is working on the same order, and the sender should try again.
      */
     public static function apply($order, $invoice_id, $event, $txid) {
-        if (!self::lock($invoice_id)) {
+        // By order, not by invoice: two invoices of one order must not both pay it.
+        $id = $order->get_id();
+        if (!self::lock($id)) {
             return false;
         }
         try {
             // Read again: the order may have changed while another request held the lock.
-            $order = wc_get_order($order->get_id());
-            if ($order) {
-                self::apply_locked($order, $invoice_id, $event, $txid);
-            }
+            $order = wc_get_order($id);
+            return !$order || self::apply_locked($order, $invoice_id, $event, $txid);
         } finally {
-            self::unlock($invoice_id);
+            self::unlock($id);
         }
-        return true;
+    }
+
+    /** Also true for shops that move paid orders to a status of their own. */
+    public static function is_paid($order) {
+        return $order->is_paid() || $order->get_date_paid();
     }
 
     private static function apply_locked($order, $invoice_id, $event, $txid) {
         // Only the invoice being paid now may hold or cancel an order, and only while the
         // order is still to be paid with Zcash. A sale at a till stays open for the cashier.
-        $steers = !$order->is_paid() && !self::is_pos($order)
+        $steers = !self::is_paid($order) && !self::is_pos($order)
             && $order->get_payment_method() === 'cipherpay'
             && $order->get_meta(self::CURRENT) === $invoice_id;
 
@@ -90,8 +94,7 @@ class CipherPay_Orders {
                 break;
 
             case 'confirmed':
-                self::confirm($order, $invoice_id, $txid);
-                break;
+                return self::confirm($order, $invoice_id, $txid);
 
             case 'late_payment':
                 $order->add_order_note(sprintf(
@@ -107,21 +110,22 @@ class CipherPay_Orders {
                 }
                 break;
         }
+        return true;
     }
 
     private static function confirm($order, $invoice_id, $txid) {
         $paid_by = $order->get_meta(self::PAID);
-        if ($paid_by === $invoice_id) {
-            return;
-        }
-        if ($order->is_paid()) {
+        if (self::is_paid($order)) {
+            if ($paid_by === $invoice_id) {
+                return true;
+            }
             $order->update_meta_data(self::PAID, $paid_by ?: $invoice_id);
             $order->save();
             // Orders paid before 1.1.0 have no paid invoice: the same event may just be repeated.
             if ($paid_by || $order->get_transaction_id() !== $txid) {
                 $order->add_order_note(sprintf('CipherPay: Invoice %1$s was also paid (txid: %2$s), but this order was already paid. Refund it.', $invoice_id, $txid));
             }
-            return;
+            return true;
         }
         if (!self::same_total($order, $invoice_id)) {
             $note = sprintf(
@@ -134,28 +138,34 @@ class CipherPay_Orders {
             } else {
                 $order->update_status('on-hold', $note);
             }
-            return;
+            return true;
         }
         $order->update_meta_data(self::PAID, $invoice_id);
         $order->set_payment_method('cipherpay');
         $order->save();
         $order->payment_complete($txid);
+        // Another plugin can stop WooCommerce here. Then it is tried again, not reported as done.
+        $order = wc_get_order($order->get_id());
+        if (!$order || !self::is_paid($order)) {
+            return false;
+        }
         $order->add_order_note('CipherPay: Payment confirmed on-chain.');
+        return true;
     }
 
     /** Same approach as WordPress core's updater lock: one row, added by whoever comes first. */
-    private static function lock($invoice_id) {
+    private static function lock($order_id) {
         global $wpdb;
-        $name = 'cipherpay_lock_' . md5($invoice_id);
+        $name = 'cipherpay_lock_' . (int) $order_id;
         // phpcs:disable WordPress.DB.DirectDatabaseQuery -- must bypass the options cache to be atomic
         $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND CAST(option_value AS UNSIGNED) < %d", $name, time() - 60));
         return 1 === (int) $wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $name, (string) time()));
         // phpcs:enable
     }
 
-    private static function unlock($invoice_id) {
+    private static function unlock($order_id) {
         global $wpdb;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s", 'cipherpay_lock_' . md5($invoice_id)));
+        $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s", 'cipherpay_lock_' . (int) $order_id));
     }
 }

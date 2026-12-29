@@ -3,7 +3,7 @@
 define('ABSPATH', __DIR__);
 class WC_Payment_Gateway { function get_option($key, $default = '') { return $default; } }
 class FixtureOrder {
-    public $meta = [], $status = 'pending', $total = '12.50', $notes = [], $txid = '', $method = 'cipherpay';
+    public $meta = [], $stuck = false, $status = 'pending', $total = '12.50', $notes = [], $txid = '', $method = 'cipherpay';
     function get_id() { return 1; }
     function get_order_key() { return 'wc_order_fixture'; }
     function get_order_number() { return '1042'; }
@@ -19,8 +19,9 @@ class FixtureOrder {
     function save() {}
     function add_order_note($note) { $this->notes[] = $note; }
     function update_status($status, $note = '') { $this->status = $status; $this->notes[] = $note; }
+    function get_date_paid() { return $this->is_paid() ? new DateTime() : null; }
     function is_paid() { return $this->status === 'processing'; }
-    function payment_complete($txid) { $this->status = 'processing'; $this->txid = $txid; }
+    function payment_complete($txid) { if ($this->stuck) return false; $this->status = 'processing'; $this->txid = $txid; }
     function get_checkout_order_received_url() { return 'https://store.test/checkout/order-received/1/'; }
     // Names, emails and addresses must never be read, let alone sent.
     function __call($name, $args) { throw new Exception('Unexpected buyer data access: ' . $name); }
@@ -49,6 +50,7 @@ function wp_remote_post($url, $options) {
     if (preg_match('~/invoices/(\w+)/cancel$~', $url, $m)) {
         if ($invoices[$m[1]] !== 'pending') return [400, []];
         $invoices[$m[1]] = 'expired';
+        if (!empty($GLOBALS['onCancel'])) $GLOBALS['onCancel']();
         return [200, []];
     }
     $requests[] = $options;

@@ -63,16 +63,18 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
             if (done) return;
             show(r.state, r.left);
             if (r.state === 'paid') { done = true; location.replace(r.next); }
-            if (r.state === 'closed') done = true;
         }).catch(function () { if (!done) show('offline'); }).then(function () { if (!done) setTimeout(poll, 3000); });
     }
+
+    // The next poll says what really happened. Until then staff can still leave.
+    function failed() { if (!done) { text.textContent = data.text.failed; back.hidden = false; } }
 
     cancel.onclick = function () {
         cancel.disabled = true;
         call('DELETE').then(function (r) {
             if (r.cancelled) { done = true; show('cancelled'); }
-            else if (!done) text.textContent = data.text.failed;
-        }).catch(function () { text.textContent = data.text.failed; }).then(function () { cancel.disabled = false; });
+            else failed();
+        }).catch(failed).then(function () { cancel.disabled = false; });
     };
     // Back to the till's payment page, which holds the cashier's sign-in.
     back.onclick = function () { history.back(); };

@@ -183,15 +183,15 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
         }
 
         $same = CipherPay_Orders::same_total($order, $id);
-        if ($status === 'pending') {
-            $expires = strtotime($invoice['expires_at'] ?? '');
-            if ($same) {
-                // One about to expire is left alone. If it is still paid in time, it pays the order.
-                return $expires === false || $expires - time() > 60;
-            }
+        if ($status === 'pending' && !$same) {
+            // Let go of it first, so that its `expired` event does not cancel the order.
+            $order->update_meta_data(CipherPay_Orders::CURRENT, '');
+            $order->save();
             if ($api->cancel($id)) {
                 return false;
             }
+            $order->update_meta_data(CipherPay_Orders::CURRENT, $id);
+            $order->save();
         }
         if (in_array($status, ['pending', 'underpaid', 'detected', 'confirmed'], true)) {
             return $same ? true : __('A Zcash payment for an earlier total of this order may already be on its way. Contact the store before you pay again.', 'cipherpay-for-woocommerce');
