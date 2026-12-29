@@ -14,7 +14,7 @@ class CipherPay_Till {
             $args = ['permission_callback' => '__return_true'];
             register_rest_route('cipherpay/v1', '/till/(?P<order>\d+)', [
                 ['methods' => 'GET', 'callback' => [__CLASS__, 'status']] + $args,
-                ['methods' => 'DELETE', 'callback' => [__CLASS__, 'cancel']] + $args,
+                ['methods' => 'POST', 'callback' => [__CLASS__, 'cancel']] + $args,
             ]);
         });
     }
@@ -110,11 +110,12 @@ class CipherPay_Till {
         $id = $order->get_meta(CipherPay_Orders::CURRENT);
         $api = CipherPay_API::from_settings();
         if ($request->get_param('read')) {
-            // The cashier has read that money arrived for this closed code.
+            // The cashier has read that this much arrived for this closed code.
             list($code, $invoice) = $id ? $api->get($id) : [0, []];
-            $read = $code === 200 && ($invoice['status'] ?? '') === 'expired' && CipherPay_Orders::money($invoice) > 0
-                && CipherPay_Orders::alone($order->get_id(), function ($order) use ($id) {
-                    $order->update_meta_data(CipherPay_Orders::TOLD, $id);
+            $arrived = self::zec(CipherPay_Orders::money($invoice));
+            $read = $code === 200 && ($invoice['status'] ?? '') === 'expired' && $request->get_param('read') === $arrived
+                && CipherPay_Orders::alone($order->get_id(), function ($order) use ($id, $arrived) {
+                    $order->update_meta_data(CipherPay_Orders::TOLD, $id . ' ' . $arrived);
                     $order->save();
                     return true;
                 }, 5);

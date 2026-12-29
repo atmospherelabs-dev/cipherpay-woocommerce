@@ -16,7 +16,7 @@ class CipherPay_Orders {
     const NOTED = '_cipherpay_noted';
     /** The invoice that paid the order. */
     const PAID = '_cipherpay_paid_invoice_id';
-    /** The closed invoice whose money staff or the buyer were told about. */
+    /** The closed invoice and how much arrived for it, once staff or the buyer were told. */
     const TOLD = '_cipherpay_told_invoice_id';
 
     public static function find($invoice_id) {
@@ -173,7 +173,9 @@ class CipherPay_Orders {
     private static function confirm($order, $invoice_id, $txid) {
         $paid_by = $order->get_meta(self::PAID);
         // Already dealt with. It must not pay the order again after a refund opened it.
-        if ($paid_by === $invoice_id || self::has($order, self::NOTED, "also $invoice_id")) {
+        // Orders paid before 1.1.0 only have the transaction to show for it.
+        $same_tx = $txid && !$paid_by && $order->get_date_paid() && $order->get_transaction_id() === $txid;
+        if ($same_tx || $paid_by === $invoice_id || self::has($order, self::NOTED, "also $invoice_id")) {
             return true;
         }
         if (self::is_paid($order)) {

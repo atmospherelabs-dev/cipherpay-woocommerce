@@ -212,13 +212,14 @@ class WC_Gateway_CipherPay extends WC_Payment_Gateway {
             return $same ? true : __('A Zcash payment for an earlier total of this order may already be on its way. Contact the store before you pay again.', 'cipherpay-for-woocommerce');
         }
         $arrived = CipherPay_Orders::money($invoice);
-        if ($status === 'expired' && $arrived > 0 && $order->get_meta(CipherPay_Orders::TOLD) !== $id) {
+        $told = $id . ' ' . CipherPay_Till::zec($arrived);
+        if ($status === 'expired' && $arrived > 0 && $order->get_meta(CipherPay_Orders::TOLD) !== $told) {
             if (CipherPay_Till::active()) {
                 // The till's page says it, until the cashier confirms having read it.
                 return true;
             }
             // Say it once. Whoever goes on after that has settled it.
-            $order->update_meta_data(CipherPay_Orders::TOLD, $id);
+            $order->update_meta_data(CipherPay_Orders::TOLD, $told);
             $order->save();
             /* translators: %s: ZEC amount */
             return sprintf(__('%s ZEC arrived for this order, but too late or not in full. It does not count. Settle it with the store before you pay again. To pay the full amount anyway, try again.', 'cipherpay-for-woocommerce'), CipherPay_Till::zec($arrived));

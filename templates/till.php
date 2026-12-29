@@ -54,7 +54,7 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
     }
 
     function call(method, more) {
-        return fetch(data.status + (more || ''), { method: method, cache: 'no-store', credentials: 'omit' }).then(function (r) {
+        return fetch(data.status + (more || ''), { method: method, cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined }).then(function (r) {
             // Another code has taken this one's place, for example after the cart changed.
             if (r.status === 404 && method === 'GET') return { state: 'closed' };
             if (!r.ok) throw new Error(r.status);
@@ -76,7 +76,7 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
 
     cancel.onclick = function () {
         cancel.disabled = true;
-        call('DELETE').then(function (r) {
+        call('POST').then(function (r) {
             if (r.cancelled) { done = true; show('cancelled'); }
             else failed();
         }).catch(failed).then(function () { cancel.disabled = false; });
@@ -91,7 +91,7 @@ button:focus-visible{outline:3px solid #0e7490;outline-offset:2px}
         if (shown === 'late') {
             // Until this is noted, choosing Zcash again brings this message back.
             back.disabled = true;
-            call('DELETE', '&read=1').then(function (r) {
+            call('POST', '&read=' + left).then(function (r) {
                 if (!r.read) throw new Error();
                 history.back();
             }).catch(function () { text.textContent = data.text.retry; }).then(function () { back.disabled = false; });

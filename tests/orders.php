@@ -59,6 +59,7 @@ check(count(preg_grep('/does not count/', $order->notes)) === 1, 'a repeated lat
 
 start(); pay(); $invoices['inv_1'] = 'expired'; $money = ['late_zatoshis' => 25000000];
 check(pay() === 'failure' && strpos($notice, '0.25000000 ZEC') === 0, 'money for an expired invoice is shown first');
+$money = ['late_zatoshis' => 100000000]; check(pay() === 'failure' && strpos($notice, '1.00000000 ZEC') === 0, 'and again when more arrives');
 check(pay() === 'success' && count($requests) === 2, 'then a new one can be made');
 $money = null;
 
@@ -66,6 +67,9 @@ start(); pay(); event('confirmed', 'inv_1'); $order->status = 'pending'; event('
 check(!$order->is_paid(), 'a repeated confirmation does not pay an order opened again after a refund');
 start(); pay(); $order->status = 'processing'; $order->txid = 'cash'; event('confirmed', 'inv_1'); $order->status = 'pending'; event('confirmed', 'inv_1');
 check(!$order->is_paid(), 'nor does one that was one too many');
+
+start(); pay(); $order->txid = 'tx'; $order->reopened = true; event('confirmed', 'inv_1');
+check(!$order->is_paid(), 'nor one that paid the order before 1.1.0');
 
 start(); pay(); $order->cash = true; event('confirmed', 'inv_1');
 check(strpos(end($order->notes), 'already paid') !== false, 'cash taken at the same moment makes the Zcash payment one too many');
